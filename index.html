@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>记录追踪</title>
+<link rel="manifest" href="manifest.json">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;color:#333;max-width:500px;margin:0 auto;min-height:100vh}
+.page{display:none;padding:16px;padding-bottom:80px}
+.page.active{display:block}
+.nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #eee;display:flex;justify-content:center;max-width:500px;margin:0 auto;z-index:100}
+.nav button{flex:1;padding:12px 0;border:none;background:none;font-size:13px;color:#999;cursor:pointer}
+.nav button.active{color:#4a90d9;font-weight:600}
+h2{margin-bottom:16px;font-size:20px}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.btn{display:inline-block;padding:10px 20px;border-radius:8px;border:none;background:#4a90d9;color:#fff;font-size:14px;cursor:pointer;width:100%}
+.btn-sm{padding:8px 16px;width:auto;font-size:13px}
+.btn-danger{background:#e74c3c}
+.btn-success{background:#27ae60}
+.btn-outline{background:none;border:1px solid #ddd;color:#666}
+input,select{width:100%;padding:10px 12px;border:1px solid #ddd;border-radius:8px;font-size:14px;margin-bottom:12px}
+.record-item{display:flex;align-items:center;gap:12px}
+.record-item .name{flex:1;font-size:15px;font-weight:500}
+.record-item .type-badge{font-size:11px;padding:2px 8px;border-radius:10px;background:#e8f4fd;color:#4a90d9}
+.check-btn{width:44px;height:44px;border-radius:50%;border:2px solid #27ae60;background:none;font-size:20px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.check-btn.done{background:#27ae60;color:#fff}
+.num-input{width:80px;text-align:center;margin-bottom:0}
+.tabs{display:flex;gap:4px;margin-bottom:16px}
+.tabs button{flex:1;padding:8px;border:none;background:#eee;border-radius:6px;font-size:13px;cursor:pointer}
+.tabs button.active{background:#4a90d9;color:#fff}
+.empty{text-align:center;color:#999;padding:40px 0}
+.item-actions{display:flex;gap:8px;margin-top:12px}
+.history-item{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f0f0f0;font-size:13px}
+.delete-record{color:#e74c3c;cursor:pointer;font-size:12px}
+</style>
+</head>
+<body>
+
+<!-- 首页：记录 -->
+<div class="page active" id="page-home">
+<h2>📋 今日记录</h2>
+<div id="record-list"></div>
+<div class="empty" id="empty-tip">还没有记录项<br>点击下方"管理"添加</div>
+</div>
+
+<!-- 管理页 -->
+<div class="page" id="page-manage">
+<h2>⚙️ 管理记录项</h2>
+<div class="card">
+<input type="text" id="new-name" placeholder="名称（可不填）">
+<select id="new-type">
+<option value="number">数值型（填数字）</option>
+<option value="check">打卡型（点一下）</option>
+</select>
+<button class="btn" onclick="addItem()">➕ 添加记录项</button>
+</div>
+<div id="manage-list"></div>
+</div>
+
+<!-- 统计页 -->
+<div class="page" id="page-stats">
+<h2>📊 统计</h2>
+<select id="stats-select" onchange="renderChart()"></select>
+<div class="tabs" id="stats-tabs">
+<button class="active" onclick="setRange('day')">日</button>
+<button onclick="setRange('week')">周</button>
+<button onclick="setRange('month')">月</button>
+<button onclick="setRange('year')">年</button>
+</div>
+<div class="card"><canvas id="chart"></canvas></div>
+<div id="history-list" style="margin-top:12px"></div>
+</div>
+
+<!-- 底部导航 -->
+<div class="nav">
+<button class="active" onclick="showPage('home')">📋 记录</button>
+<button onclick="showPage('stats')">📊 统计</button>
+<button onclick="showPage('manage')">⚙️ 管理</button>
+</div>
+
+<script>
+// --- Data Layer ---
+function load(key, def) { try { return JSON.parse(localStorage.getItem(key)) || def } catch { return def } }
+function save(key, val) { localStorage.setItem(key, JSON.stringify(val)) }
+
+let items = load('tracker_items', []);   // [{id, name, type:'number'|'check', unit:''}]
+let records = load('tracker_records', []); // [{id, itemId, value, ts}]
+let currentRange = 'day';
+let chart = null;
+
+function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6) }
+function today() { return new Date().toISOString().slice(0, 10) }
+
+// --- Navigation ---
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('page-' + name).classList.add('active');
+  document.querySelectorAll('.nav button').forEach((b, i) => {
+    b.classList.toggle('active', ['home','stats','manage'][i] === name);
+  });
+  if (name === 'home') renderHome();
+  if (name === 'manage') renderManage();
+  if (name === 'stats') { renderStatsSelect(); renderChart(); }
+}
+
+// --- Home Page ---
+function renderHome() {
+  const el = document.getElementById('record-list');
+  document.getElementById('empty-tip').style.display = items.length ? 'none' : 'block';
+  const todayStr = today();
+  el.innerHTML = items.map(item => {
+    const todayRecords = records.filter(r => r.itemId === item.id && r.ts.slice(0,10) === todayStr);
+    if (item.type === 'check') {
+      const done = todayRecords.length > 0;
+      return `<div class="card record-item">
+        <span class="name">${item.name || '未命名'}</span>
+        <span class="type-badge">打卡</span>
+        <button class="check-btn ${done?'done':''}" onclick="toggleCheck('${item.id}')">${done?'✓':'○'}</button>
+      </div>`;
+    } else {
+      const last = todayRecords.length ? todayRecords[todayRecords.length-1].value : '';
+      return `<div class="card record-item">
+        <span class="name">${item.name || '未命名'}</span>
+        <span class="type-badge">数值${item.unit ? '·'+item.unit : ''}</span>
+        <input class="num-input" type="number" step="any" placeholder="${last||'填写'}" id="input-${item.id}">
+        <button class="btn btn-sm btn-success" onclick="addRecord('${item.id}')">记</button>
+      </div>`;
+    }
+  }).join('');
+}
+
+function toggleCheck(itemId) {
+  const todayStr = today();
+  const idx = records.findIndex(r => r.itemId === itemId && r.ts.slice(0,10) === todayStr);
+  if (idx >= 0) records.splice(idx, 1);
+  else records.push({ id: genId(), itemId, value: 1, ts: new Date().toISOString() });
+  save('tracker_records', records);
+  renderHome();
+}
+
+function addRecord(itemId) {
+  const input = document.getElementById('input-' + itemId);
+  const val = parseFloat(input.value);
+  if (isNaN(val)) return input.focus();
+  records.push({ id: genId(), itemId, value: val, ts: new Date().toISOString() });
+  save('tracker_records', records);
+  input.value = '';
+  renderHome();
+}
+
+// --- Manage Page ---
+function addItem() {
+  const name = document.getElementById('new-name').value.trim();
+  const type = document.getElementById('new-type').value;
+  const unit = type === 'number' ? (prompt('请输入单位（如 kg、km、杯，可留空）') || '') : '';
+  items.push({ id: genId(), name, type, unit });
+  save('tracker_items', items);
+  document.getElementById('new-name').value = '';
+  renderManage(); renderHome();
+}
+
+function deleteItem(id) {
+  if (!confirm('删除此记录项及其所有数据？')) return;
+  items = items.filter(i => i.id !== id);
+  records = records.filter(r => r.itemId !== id);
+  save('tracker_items', items);
+  save('tracker_records', records);
+  renderManage();
+}
+
+function renderManage() {
+  document.getElementById('manage-list').innerHTML = items.map(item => `
+    <div class="card">
+      <div class="record-item">
+        <span class="name">${item.name || '未命名'}</span>
+        <span class="type-badge">${item.type==='check'?'打卡':'数值'}${item.unit?'·'+item.unit:''}</span>
+      </div>
+      <div class="item-actions">
+        <button class="btn btn-sm btn-danger" onclick="deleteItem('${item.id}')">删除</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+// --- Stats Page ---
+function renderStatsSelect() {
+  const sel = document.getElementById('stats-select');
+  sel.innerHTML = items.map(i => `<option value="${i.id}">${i.name||'未命名'}</option>`).join('');
+}
+
+function setRange(r) {
+  currentRange = r;
+  document.querySelectorAll('#stats-tabs button').forEach(b => b.classList.remove('active'));
+  event.target.classList.add('active');
+  renderChart();
+}
+
+function renderChart() {
+  const itemId = document.getElementById('stats-select').value;
+  const item = items.find(i => i.id === itemId);
+  if (!item) return;
+  const itemRecords = records.filter(r => r.itemId === itemId).sort((a,b) => a.ts.localeCompare(b.ts));
+  let labels = [], data = [];
+  const now = new Date();
+
+  if (currentRange === 'day') {
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(now); d.setDate(d.getDate() - i);
+      const key = d.toISOString().slice(0,10);
+      labels.push(key.slice(5));
+      const dayRecs = itemRecords.filter(r => r.ts.slice(0,10) === key);
+      if (item.type === 'check') data.push(dayRecs.length);
+      else data.push(dayRecs.length ? dayRecs.reduce((s,r)=>s+r.value,0)/dayRecs.length : null);
+    }
+  } else if (currentRange === 'week') {
+    for (let i = 11; i >= 0; i--) {
+      const end = new Date(now); end.setDate(end.getDate() - i*7);
+      const start = new Date(end); start.setDate(start.getDate() - 6);
+      labels.push(start.toISOString().slice(5,10));
+      const s = start.toISOString().slice(0,10), e = end.toISOString().slice(0,10);
+      const weekRecs = itemRecords.filter(r => r.ts.slice(0,10) >= s && r.ts.slice(0,10) <= e);
+      if (item.type === 'check') data.push(weekRecs.length);
+      else data.push(weekRecs.length ? weekRecs.reduce((a,r)=>a+r.value,0)/weekRecs.length : null);
+    }
+  } else if (currentRange === 'month') {
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = d.toISOString().slice(0,7);
+      labels.push(key.slice(2));
+      const monthRecs = itemRecords.filter(r => r.ts.slice(0,7) === key);
+      if (item.type === 'check') data.push(monthRecs.length);
+      else data.push(monthRecs.length ? monthRecs.reduce((a,r)=>a+r.value,0)/monthRecs.length : null);
+    }
+  } else {
+    for (let i = 4; i >= 0; i--) {
+      const y = String(now.getFullYear() - i);
+      labels.push(y);
+      const yearRecs = itemRecords.filter(r => r.ts.slice(0,4) === y);
+      if (item.type === 'check') data.push(yearRecs.length);
+      else data.push(yearRecs.length ? yearRecs.reduce((a,r)=>a+r.value,0)/yearRecs.length : null);
+    }
+  }
+
+  if (chart) chart.destroy();
+  const ctx = document.getElementById('chart').getContext('2d');
+  const unitLabel = item.type === 'check' ? '次数' : (item.unit || '数值');
+  chart = new Chart(ctx, {
+    type: 'line',
+    data: { labels, datasets: [{ label: (item.name||'未命名')+' ('+unitLabel+')', data, borderColor: '#4a90d9', backgroundColor: 'rgba(74,144,217,0.1)', fill: true, tension: 0.3, spanGaps: true }] },
+    options: { responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+  });
+
+  const recent = itemRecords.slice(-20).reverse();
+  document.getElementById('history-list').innerHTML = '<div class="card"><b>最近记录</b>' +
+    recent.map(r => `<div class="history-item"><span>${r.ts.slice(0,16).replace('T',' ')}</span><span>${item.type==='check'?'✓':r.value+(item.unit||'')}</span><span class="delete-record" onclick="delRecord('${r.id}')">✕</span></div>`).join('') + '</div>';
+}
+
+function delRecord(id) {
+  records = records.filter(r => r.id !== id);
+  save('tracker_records', records);
+  renderChart();
+}
+
+// --- Init ---
+renderHome();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
